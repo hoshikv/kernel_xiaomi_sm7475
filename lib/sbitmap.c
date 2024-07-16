@@ -10,6 +10,20 @@
 #include <linux/seq_file.h>
 
 /*
+ * Get the spinlock corresponding to sbitmap_word[index].  The locks are
+ * allocated in the same memory block as the map array, right after it, so
+ * that struct sbitmap_word layout (and thus KMI) is left untouched.
+ */
+static spinlock_t *sbitmap_spinlock(struct sbitmap_word *map,
+				   unsigned int map_nr, unsigned int index)
+{
+	spinlock_t *base_lock = (spinlock_t *)(&map[map_nr - index]);
+
+	BUG_ON((unsigned long)base_lock % __alignof__(spinlock_t));
+	return &base_lock[index];
+}
+
+/*
  * See if we have deferred clears that we can batch move
  */
 static inline bool sbitmap_deferred_clear(struct sbitmap *sb, int index)
@@ -17,8 +31,9 @@ static inline bool sbitmap_deferred_clear(struct sbitmap *sb, int index)
 	unsigned long mask, val;
 	bool ret = false;
 	unsigned long flags;
+	spinlock_t *swap_lock = sbitmap_spinlock(sb->map, sb->map_nr, index);
 
-	spin_lock_irqsave(&sb->map[index].swap_lock, flags);
+	spin_lock_irqsave(swap_lock, flags);
 
 	if (!sb->map[index].cleared)
 		goto out_unlock;
@@ -37,7 +52,7 @@ static inline bool sbitmap_deferred_clear(struct sbitmap *sb, int index)
 
 	ret = true;
 out_unlock:
-	spin_unlock_irqrestore(&sb->map[index].swap_lock, flags);
+	spin_unlock_irqrestore(swap_lock, flags);
 	return ret;
 }
 
@@ -73,14 +88,16 @@ int sbitmap_init_node(struct sbitmap *sb, unsigned int depth, int shift,
 		return 0;
 	}
 
-	sb->map = kcalloc_node(sb->map_nr, sizeof(*sb->map), flags, node);
+	/* Allocate the map array and its per-word spinlocks in one block */
+	sb->map = kcalloc_node(sb->map_nr, sizeof(*sb->map) + sizeof(spinlock_t),
+			       flags, node);
 	if (!sb->map)
 		return -ENOMEM;
 
 	for (i = 0; i < sb->map_nr; i++) {
 		sb->map[i].depth = min(depth, bits_per_word);
 		depth -= sb->map[i].depth;
-		spin_lock_init(&sb->map[i].swap_lock);
+		spin_lock_init(sbitmap_spinlock(sb->map, sb->map_nr, i));
 	}
 	return 0;
 }
