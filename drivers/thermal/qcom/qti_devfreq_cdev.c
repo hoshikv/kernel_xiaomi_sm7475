@@ -14,6 +14,9 @@
 #include <linux/slab.h>
 #include <linux/thermal.h>
 #include <linux/workqueue.h>
+#if IS_REACHABLE(CONFIG_KPROFILES)
+#include <linux/kprofiles.h>
+#endif
 
 #define MAX_RETRY_CNT 20
 #define RETRY_DELAY msecs_to_jiffies(1000)
@@ -31,9 +34,70 @@ struct devfreq_cdev_device {
 	struct dev_pm_qos_request qos_max_freq_req;
 	struct delayed_work register_work;
 	struct thermal_cooling_device *cdev;
+#if IS_REACHABLE(CONFIG_KPROFILES)
+	struct dev_pm_qos_request kp_max_freq_req;
+	struct mutex kp_lock;
+	struct notifier_block kp_nb;
+#endif
 };
 
 static struct devfreq_cdev_device *devfreq_cdev;
+
+#if IS_REACHABLE(CONFIG_KPROFILES)
+/* Profile and thermal limits are independent votes in the devfreq QoS list. */
+static int devfreq_cdev_kp_notifier_cb(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct devfreq_cdev_device *cdev_data =
+		container_of(nb, struct devfreq_cdev_device, kp_nb);
+	unsigned long limit = PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE;
+	unsigned long target;
+	unsigned int state;
+	int i, ret;
+
+	if (action != KP_STATE_CHANGE)
+		return NOTIFY_DONE;
+
+	mutex_lock(&cdev_data->kp_lock);
+	/* Read inside the lock so initial application cannot race a notification. */
+	state = kp_get_state();
+	if (kp_state_battery(state)) {
+		/* kHz; select a real OPP for KGSL's QoS notifier. */
+		target = state & KP_STATE_INTERACTIVE ? 736000 : 353000;
+		for (i = 0; i < cdev_data->max_state; i++)
+			if (cdev_data->freq_table[i] <= target)
+				break;
+		limit = cdev_data->freq_table[i];
+	}
+	ret = dev_pm_qos_update_request(&cdev_data->kp_max_freq_req, limit);
+	mutex_unlock(&cdev_data->kp_lock);
+	if (ret < 0)
+		dev_warn_ratelimited(cdev_data->dev, "GPU profile vote failed: %d\n", ret);
+	return NOTIFY_OK;
+}
+
+static void devfreq_cdev_kp_init(struct devfreq_cdev_device *cdev_data)
+{
+	int ret;
+
+	mutex_init(&cdev_data->kp_lock);
+	ret = dev_pm_qos_add_request(cdev_data->dev, &cdev_data->kp_max_freq_req,
+				    DEV_PM_QOS_MAX_FREQUENCY,
+				    PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
+	if (ret < 0)
+		goto error;
+	cdev_data->kp_nb.notifier_call = devfreq_cdev_kp_notifier_cb;
+	ret = kp_notifier_register_client(&cdev_data->kp_nb);
+	if (ret) {
+		dev_pm_qos_remove_request(&cdev_data->kp_max_freq_req);
+		goto error;
+	}
+	devfreq_cdev_kp_notifier_cb(&cdev_data->kp_nb, KP_STATE_CHANGE, NULL);
+	return;
+error:
+	dev_warn(cdev_data->dev, "Cannot add kprofiles GPU vote: %d\n", ret);
+}
+#endif
 
 static int devfreq_cdev_set_state(struct thermal_cooling_device *cdev,
 					unsigned long state)
@@ -134,6 +198,9 @@ static void devfreq_cdev_work(struct work_struct *work)
 					PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
 	if (ret < 0)
 		goto qos_exit;
+#if IS_REACHABLE(CONFIG_KPROFILES)
+	devfreq_cdev_kp_init(cdev_data);
+#endif
 	cdev_data->cdev = thermal_cooling_device_register(DEVFREQ_CDEV_NAME,
 						cdev_data, &devfreq_cdev_ops);
 	if (IS_ERR(cdev_data->cdev)) {
@@ -172,6 +239,12 @@ static int devfreq_cdev_remove(struct platform_device *pdev)
 {
 	if (devfreq_cdev->cdev) {
 		thermal_cooling_device_unregister(devfreq_cdev->cdev);
+#if IS_REACHABLE(CONFIG_KPROFILES)
+		if (dev_pm_qos_request_active(&devfreq_cdev->kp_max_freq_req)) {
+			kp_notifier_unregister_client(&devfreq_cdev->kp_nb);
+			dev_pm_qos_remove_request(&devfreq_cdev->kp_max_freq_req);
+		}
+#endif
 		dev_pm_qos_remove_request(&devfreq_cdev->qos_max_freq_req);
 		kfree(devfreq_cdev->freq_table);
 		devfreq_cdev->cdev = NULL;
