@@ -2159,6 +2159,8 @@ static int unuse_mm(struct mm_struct *mm, unsigned int type,
 	int ret = 0;
 
 	mmap_read_lock(mm);
+	if (check_stable_address_space(mm))
+		goto unlock;
 	for (vma = mm->mmap; vma; vma = vma->vm_next) {
 		if (vma->anon_vma && !is_vm_hugetlb_page(vma)) {
 			ret = unuse_vma(vma, type, frontswap,
@@ -2168,6 +2170,7 @@ static int unuse_mm(struct mm_struct *mm, unsigned int type,
 		}
 		cond_resched();
 	}
+unlock:
 	mmap_read_unlock(mm);
 	return ret;
 }
