@@ -142,7 +142,12 @@ module_param_call(stop_on_user_error, binder_set_stop_on_user_error,
 			pr_info_ratelimited(x); \
 	} while (0)
 #else
-#define binder_debug(mask, x...) do { } while (0)
+/* Keep arguments referenced so callers' variables are not "unused". */
+#define binder_debug(mask, x...) \
+	do { \
+		if (0) \
+			pr_info_ratelimited(x); \
+	} while (0)
 #endif
 
 #define binder_user_error(x...) \
