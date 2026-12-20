@@ -295,7 +295,7 @@ struct zspage {
 
 struct mapping_area {
 	char *vm_buf; /* copy buffer for objects that span pages */
-	char *vm_addr; /* address of kmap_local_page()'ed pages */
+	char *vm_addr; /* address of kmap_atomic()'ed pages */
 	enum zs_mapmode vm_mm; /* mapping mode */
 };
 
@@ -990,7 +990,7 @@ static void init_zspage(struct size_class *class, struct zspage *zspage)
 
 		set_first_obj_offset(page, off);
 
-		vaddr = kmap_local_page(page);
+		vaddr = kmap_atomic(page);
 		link = (struct link_free *)vaddr + off / sizeof(*link);
 
 		while ((off += class->size) < PAGE_SIZE) {
@@ -1013,7 +1013,7 @@ static void init_zspage(struct size_class *class, struct zspage *zspage)
 			 */
 			link->next = -1UL << OBJ_TAG_BITS;
 		}
-		kunmap_local(vaddr);
+		kunmap_atomic(vaddr);
 		page = next_page;
 		off %= PAGE_SIZE;
 	}
@@ -1138,7 +1138,7 @@ static void *__zs_map_object(struct mapping_area *area,
 	size_t sizes[2];
 	char *buf = area->vm_buf;
 
-	/* disable page faults to match kmap_local_page() return conditions */
+	/* disable page faults to match kmap_atomic() return conditions */
 	pagefault_disable();
 
 	/* no read fastpath */
@@ -1178,7 +1178,7 @@ static void __zs_unmap_object(struct mapping_area *area,
 	memcpy_to_page(pages[1], 0, buf + sizes[0], sizes[1]);
 
 out:
-	/* enable page faults to match kunmap_local() return conditions */
+	/* enable page faults to match kunmap_atomic() return conditions */
 	pagefault_enable();
 }
 
@@ -1275,7 +1275,7 @@ void *zs_map_object(struct zs_pool *pool, unsigned long handle,
 	area->vm_mm = mm;
 	if (off + class->size <= PAGE_SIZE) {
 		/* this object is contained entirely within a page */
-		area->vm_addr = kmap_local_page(page);
+		area->vm_addr = kmap_atomic(page);
 		ret = area->vm_addr + off;
 		goto out;
 	}
@@ -1315,7 +1315,7 @@ void zs_unmap_object(struct zs_pool *pool, unsigned long handle)
 
 	area = this_cpu_ptr(&zs_map_area);
 	if (off + class->size <= PAGE_SIZE)
-		kunmap_local(area->vm_addr);
+		kunmap_atomic(area->vm_addr);
 	else {
 		struct page *pages[2];
 
@@ -1373,7 +1373,7 @@ static unsigned long obj_malloc(struct size_class *class,
 	for (i = 0; i < nr_page; i++)
 		m_page = get_next_page(m_page);
 
-	vaddr = kmap_local_page(m_page);
+	vaddr = kmap_atomic(m_page);
 	link = (struct link_free *)vaddr + m_offset / sizeof(*link);
 	set_freeobj(zspage, link->next >> OBJ_TAG_BITS);
 	if (likely(!PageHugeObject(m_page)))
@@ -1383,7 +1383,7 @@ static unsigned long obj_malloc(struct size_class *class,
 		/* record handle to page->index */
 		zspage->first_page->index = handle;
 
-	kunmap_local(vaddr);
+	kunmap_atomic(vaddr);
 	mod_zspage_inuse(zspage, 1);
 	zs_stat_inc(class, OBJ_USED, 1);
 
@@ -1473,12 +1473,12 @@ static void obj_free(struct size_class *class, unsigned long obj)
 	f_offset = (class->size * f_objidx) & ~PAGE_MASK;
 	zspage = get_zspage(f_page);
 
-	vaddr = kmap_local_page(f_page);
+	vaddr = kmap_atomic(f_page);
 
 	/* Insert this object in containing zspage's freelist */
 	link = (struct link_free *)(vaddr + f_offset);
 	link->next = get_freeobj(zspage) << OBJ_TAG_BITS;
-	kunmap_local(vaddr);
+	kunmap_atomic(vaddr);
 	set_freeobj(zspage, f_objidx);
 	mod_zspage_inuse(zspage, -1);
 	zs_stat_dec(class, OBJ_USED, 1);
@@ -1553,8 +1553,8 @@ static void zs_object_copy(struct size_class *class, unsigned long dst,
 	if (d_off + class->size > PAGE_SIZE)
 		d_size = PAGE_SIZE - d_off;
 
-	s_addr = kmap_local_page(s_page);
-	d_addr = kmap_local_page(d_page);
+	s_addr = kmap_atomic(s_page);
+	d_addr = kmap_atomic(d_page);
 
 	while (1) {
 		size = min(s_size, d_size);
@@ -1570,33 +1570,33 @@ static void zs_object_copy(struct size_class *class, unsigned long dst,
 		d_size -= size;
 
 		/*
-		 * Calling kunmap_local(d_addr) is necessary. kunmap_local()
-		 * calls must occurs in reverse order of calls to kmap_local_page().
-		 * So, to call kunmap_local(s_addr) we should first call
-		 * kunmap_local(d_addr). For more details see
+		 * Calling kunmap_atomic(d_addr) is necessary. kunmap_atomic()
+		 * calls must occurs in reverse order of calls to kmap_atomic().
+		 * So, to call kunmap_atomic(s_addr) we should first call
+		 * kunmap_atomic(d_addr). For more details see
 		 * Documentation/mm/highmem.rst.
 		 */
 		if (s_off >= PAGE_SIZE) {
-			kunmap_local(d_addr);
-			kunmap_local(s_addr);
+			kunmap_atomic(d_addr);
+			kunmap_atomic(s_addr);
 			s_page = get_next_page(s_page);
-			s_addr = kmap_local_page(s_page);
-			d_addr = kmap_local_page(d_page);
+			s_addr = kmap_atomic(s_page);
+			d_addr = kmap_atomic(d_page);
 			s_size = class->size - written;
 			s_off = 0;
 		}
 
 		if (d_off >= PAGE_SIZE) {
-			kunmap_local(d_addr);
+			kunmap_atomic(d_addr);
 			d_page = get_next_page(d_page);
-			d_addr = kmap_local_page(d_page);
+			d_addr = kmap_atomic(d_page);
 			d_size = class->size - written;
 			d_off = 0;
 		}
 	}
 
-	kunmap_local(d_addr);
-	kunmap_local(s_addr);
+	kunmap_atomic(d_addr);
+	kunmap_atomic(s_addr);
 }
 
 /*
@@ -1610,7 +1610,7 @@ static unsigned long find_alloced_obj(struct size_class *class,
 	int offset = 0;
 	int index = *obj_idx;
 	unsigned long handle = 0;
-	void *addr = kmap_local_page(page);
+	void *addr = kmap_atomic(page);
 
 	offset = get_first_obj_offset(page);
 	offset += class->size * index;
@@ -1628,7 +1628,7 @@ static unsigned long find_alloced_obj(struct size_class *class,
 		index++;
 	}
 
-	kunmap_local(addr);
+	kunmap_atomic(addr);
 
 	*obj_idx = index;
 
@@ -1998,7 +1998,7 @@ static int zs_page_migrate(struct address_space *mapping, struct page *newpage,
 	}
 
 	pos = offset;
-	s_addr = kmap_local_page(page);
+	s_addr = kmap_atomic(page);
 	while (pos < PAGE_SIZE) {
 		head = obj_to_head(page, s_addr + pos);
 		if (head & OBJ_ALLOCATED_TAG) {
@@ -2012,9 +2012,9 @@ static int zs_page_migrate(struct address_space *mapping, struct page *newpage,
 	/*
 	 * Here, any user cannot access all objects in the zspage so let's move.
 	 */
-	d_addr = kmap_local_page(newpage);
+	d_addr = kmap_atomic(newpage);
 	copy_page(d_addr, s_addr);
-	kunmap_local(d_addr);
+	kunmap_atomic(d_addr);
 
 	for (addr = s_addr + offset; addr < s_addr + pos;
 					addr += class->size) {
@@ -2032,7 +2032,7 @@ static int zs_page_migrate(struct address_space *mapping, struct page *newpage,
 			record_obj(handle, new_obj);
 		}
 	}
-	kunmap_local(s_addr);
+	kunmap_atomic(s_addr);
 
 	replace_sub_page(class, zspage, newpage, page);
 	get_page(newpage);
@@ -2075,7 +2075,7 @@ unpin_objects:
 			unpin_tag(handle);
 		}
 	}
-	kunmap_local(s_addr);
+	kunmap_atomic(s_addr);
 	spin_unlock(&class->lock);
 	migrate_write_unlock(zspage);
 
