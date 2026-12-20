@@ -95,9 +95,6 @@ void walt_fixup_init(void)
  * Referenced from cpufreq_uag_main.c via walt.h; modpost needs these
  * in the module's symvers to resolve them.
  */
-EXPORT_SYMBOL_GPL(walt_rq);
 EXPORT_SYMBOL_GPL(waltgov_cb_data);
-EXPORT_SYMBOL_GPL(walt_sched_clock);
 EXPORT_SYMBOL_GPL(cpu_util_freq_walt);
 EXPORT_SYMBOL_GPL(sched_ravg_window);
-EXPORT_SYMBOL_GPL(fmax_cap);

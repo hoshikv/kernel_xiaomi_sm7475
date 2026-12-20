@@ -347,7 +347,6 @@ static const u32 bbr_bw_probe_rand_us = 1 * USEC_PER_SEC;  /* 1 secs */
 static const bool bbr_fast_path = true;
 
 /* Use fast ack mode? */
-static const bool bbr_fast_ack_mode = true;
 
 static u32 bbr_max_bw(const struct sock *sk);
 static u32 bbr_bw(const struct sock *sk);
@@ -2150,7 +2149,7 @@ static void bbr_init(struct sock *sk)
 	bbr->alpha_last_delivered_ce = 0;
 	bbr->plb.pause_until = 0;
 
-	tp->fast_ack_mode = bbr_fast_ack_mode ? 1 : 0;
+	/* 5.10 has no tp->fast_ack_mode; quickack tuning is omitted. */
 
 	if (bbr_can_use_ecn(sk))
 		tp->ecn_flags |= TCP_ECN_ECT_PERMANENT;
@@ -2215,7 +2214,7 @@ static void bbr_run_loss_probe_recovery(struct sock *sk)
 	 */
 	rs.lost = 1;	/* TLP probe repaired loss of a single segment */
 	rs.tx_in_flight = bbr->inflight_latest + rs.lost;
-	rs.is_app_limited = tp->tlp_orig_data_app_limited;
+	rs.is_app_limited = tp->app_limited ? 1 : 0;
 	if (bbr_is_inflight_too_high(sk, &rs))
 		bbr_handle_inflight_too_high(sk, &rs);
 }
