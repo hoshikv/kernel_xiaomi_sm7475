@@ -152,6 +152,8 @@ module_param_call(stop_on_user_error, binder_set_stop_on_user_error,
 
 #define binder_user_error(x...) \
 	do { \
+		if (0) \
+			pr_info_ratelimited(x); \
 		if (binder_stop_on_user_error) \
 			binder_stop_on_user_error = 2; \
 	} while (0)
